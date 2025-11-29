@@ -120,20 +120,35 @@ get_instance_metadata(seriesLoadBaton *baton, pmInDom indom, int force_refresh)
     domain_t		*dp;
     indom_t		*ip;
 
+    if (pmDebugOptions.series)
+	fprintf(stderr, "get_instance_metadata: ENTER indom=%s force_refresh=%d\n",
+		pmInDomStr(indom), force_refresh);
+
     if (indom != PM_INDOM_NULL) {
-	if ((dp = pmwebapi_add_domain(cp, pmInDom_domain(indom))))
-	    pmwebapi_add_domain_labels(cp, dp);
-	if ((ip = pmwebapi_add_indom(cp, dp, indom)) != NULL) {
-	    if (force_refresh)
-		ip->updated = 1;
-	    if (ip->updated) {
+        if ((dp = pmwebapi_add_domain(cp, pmInDom_domain(indom))))
+            pmwebapi_add_domain_labels(cp, dp);
+        if ((ip = pmwebapi_add_indom(cp, dp, indom)) != NULL) {
+            if (pmDebugOptions.series)
+                fprintf(stderr, "get_instance_metadata: ip->updated=%d before force_refresh\n",
+                        ip->updated);
+            if (force_refresh)
+                ip->updated = 0;
+            if (ip->updated == 0) {
+		if (pmDebugOptions.series)
+		    fprintf(stderr, "get_instance_metadata: calling pmwebapi_add_indom_instances\n");
 		pmwebapi_add_indom_instances(cp, ip);
+		if (pmDebugOptions.series)
+		    fprintf(stderr, "get_instance_metadata: calling pmwebapi_add_instances_labels\n");
 		pmwebapi_add_instances_labels(cp, ip);
+	    } else if (pmDebugOptions.series) {
+                fprintf(stderr, "get_instance_metadata: SKIPPING instances/labels (updated=1)\n");
 	    }
 	    if ((baton->flags & PM_SERIES_FLAG_TEXT) && baton->slots->search)
 		pmwebapi_indom_help(cp, ip);
 	}
     }
+    if (pmDebugOptions.series)
+	fprintf(stderr, "get_instance_metadata: EXIT\n");
 }
 
 static void
@@ -141,13 +156,22 @@ get_metric_metadata(seriesLoadBaton *baton, metric_t *metric)
 {
     context_t		*context = &baton->pmapi.context;
 
+    if (pmDebugOptions.series)
+	fprintf(stderr, "get_metric_metadata: ENTER metric=%s indom=%s\n",
+		metric->names[0].sds,
+		metric->indom ? pmInDomStr(metric->indom->indom) : "(null)");
+
     if (metric->cluster) {
 	if (metric->cluster->domain)
 	    pmwebapi_add_domain_labels(context, metric->cluster->domain);
 	pmwebapi_add_cluster_labels(context, metric->cluster);
     }
     if (metric->indom) {
+	if (pmDebugOptions.series)
+	    fprintf(stderr, "get_metric_metadata: calling pmwebapi_add_indom_instances\n");
 	pmwebapi_add_indom_instances(context, metric->indom);
+	if (pmDebugOptions.series)
+	    fprintf(stderr, "get_metric_metadata: calling pmwebapi_add_instances_labels\n");
 	pmwebapi_add_instances_labels(context, metric->indom);
     }
     pmwebapi_add_item_labels(context, metric);
@@ -155,6 +179,8 @@ get_metric_metadata(seriesLoadBaton *baton, metric_t *metric)
 	pmwebapi_metric_help(context, metric);
 
     pmwebapi_metric_hash(metric);
+    if (pmDebugOptions.series)
+	fprintf(stderr, "get_metric_metadata: EXIT\n");
 }
 
 static metric_t *
@@ -479,10 +505,15 @@ series_cache_update(seriesLoadBaton *baton, struct dict *exclude)
 	/* check if pmid already in hash list */
 	if ((metric = dictFetchValue(cp->pmids, &vsp->pmid)) == NULL) {
 	    /* create a new metric, and add it to load context */
+	    if (pmDebugOptions.series)
+		fprintf(stderr, "series_cache_update: NEW metric pmid=%s\n", pmIDStr(vsp->pmid));
 	    if ((metric = new_metric(baton, vsp)) == NULL)
 		continue;
 	    write_meta = 1;
 	} else {	/* pmid already observed */
+	    if (pmDebugOptions.series)
+		fprintf(stderr, "series_cache_update: EXISTING metric pmid=%s cached=%d\n",
+			pmIDStr(vsp->pmid), metric->cached);
 	    if ((write_meta = metric->cached) == 0)
 		get_metric_metadata(baton, metric);
 	}
@@ -497,9 +528,15 @@ series_cache_update(seriesLoadBaton *baton, struct dict *exclude)
 	metric->error = (vsp->numval < 0) ? vsp->numval : 0;
 
 	/* make PMAPI calls to cache metadata */
-	if (write_meta)
+	if (write_meta) {
+	    if (pmDebugOptions.series)
+		fprintf(stderr, "series_cache_update: calling get_instance_metadata write_inst=%d\n",
+			write_inst);
 	    get_instance_metadata(baton, metric->desc.indom, write_inst);
+	}
 
+	if (pmDebugOptions.series)
+	    fprintf(stderr, "series_cache_update: calling server_cache_metric\n");
 	/* initiate writes to backend caching key servers */
 	server_cache_metric(baton, metric, timestamp, write_meta, write_data);
     }

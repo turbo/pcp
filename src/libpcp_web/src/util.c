@@ -514,7 +514,17 @@ pmwebapi_instance_hash(indom_t *ip, instance_t *instance)
     SHA1_CTX		shactx;
     sds			identifier;
     char		buf[PM_MAXLABELJSONLEN];
+    char		oldhashbuf[42];
     int			len;
+
+    /* Debug: capture old hash before recalculating */
+    if (pmDebugOptions.series) {
+	pmwebapi_hash_str(instance->name.hash, oldhashbuf, sizeof(oldhashbuf));
+	fprintf(stderr, "pmwebapi_instance_hash: ENTER inst=%s old_hash=%s labelset=%p labels=%s\n",
+		instance->name.sds, oldhashbuf,
+		(void *)instance->labelset,
+		instance->labelset ? instance->labelset->json : "(none)");
+    }
 
     /*
      * Always rebuild labels to include PMDA-provided instance labels.
@@ -536,6 +546,13 @@ pmwebapi_instance_hash(indom_t *ip, instance_t *instance)
     SHA1Init(&shactx);
     SHA1Update(&shactx, (unsigned char *)identifier, sdslen(identifier));
     SHA1Final(instance->name.hash, &shactx);
+
+    if (pmDebugOptions.series) {
+	char newhashbuf[42];
+	pmwebapi_hash_str(instance->name.hash, newhashbuf, sizeof(newhashbuf));
+	fprintf(stderr, "pmwebapi_instance_hash: EXIT inst=%s new_hash=%s identifier=%s\n",
+		instance->name.sds, newhashbuf, identifier);
+    }
     sdsfree(identifier);
 
     instance->cached = 0;
@@ -903,9 +920,12 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 {
     struct instance	*instance;
     pmLabelSet		*labels, *labelsets = NULL;
+    dictIterator	*iterator;
+    dictEntry		*entry;
     size_t		length;
     char		errmsg[PM_MAXERRMSGLEN], buffer[64];
     int			i, inst, sts = 0, nsets = 0;
+    int			need_hash_pass = 0;
 
     if (pmDebugOptions.series)
 	fprintf(stderr, "pmwebapi_add_instances_labels(%s) updated=%d\n",
@@ -932,6 +952,8 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 		    pmInDomStr_r(indom->indom, buffer, sizeof(buffer)), nsets);
 	if (sts == PM_ERR_IPC)
 	    context->setup = 0;
+
+	/* First pass: assign PMDA instance labels to matching instances */
 	for (i = 0; i < nsets; i++) {
 	    labels = &labelsets[i];
 	    if ((length = labelsetlen(labels)) == 0)
@@ -955,25 +977,36 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 	    if (instance->labelset)
 		pmFreeLabelSets(instance->labelset, 1);
 	    instance->labelset = labels;
-
-	    pmwebapi_instance_hash(indom, instance);
-
-	    if (pmDebugOptions.series) {
-		pmwebapi_hash_str(instance->name.hash, buffer, sizeof(buffer));
-		fprintf(stderr, "pmwebapi instance %s", instance->name.sds);
-		fprintf(stderr, "\nSHA1=%s\n", buffer);
-	    }
 	}
+	need_hash_pass = 1;
+
 	if (sts >= 0)
 	    indom->updated = 1;
 	else if (pmDebugOptions.series)
 	    fprintf(stderr, "failed to get indom (%s) instance labels: %s\n",
 		    pmInDomStr_r(indom->indom, buffer, sizeof(buffer)),
 		    pmErrStr_r(sts, errmsg, sizeof(errmsg)));
-    } else {
-	assert(sts >= 0);
-	indom->updated = 1;
     }
+
+    /*
+     * Calculate hash for instances that don't have one yet.
+     * This handles both the initial case (after labels are fetched)
+     * and new instances added after the indom was first processed.
+     */
+    iterator = dictGetIterator(indom->insts);
+    while ((entry = dictNext(iterator)) != NULL) {
+	instance = dictGetVal(entry);
+	/* Only calculate hash if not yet set (labels is NULL means not hashed) */
+	if (instance->labels == NULL || need_hash_pass) {
+	    pmwebapi_instance_hash(indom, instance);
+	    if (pmDebugOptions.series) {
+		pmwebapi_hash_str(instance->name.hash, buffer, sizeof(buffer));
+		fprintf(stderr, "pmwebapi instance %s SHA1=%s\n",
+			instance->name.sds, buffer);
+	    }
+	}
+    }
+    dictReleaseIterator(iterator);
 
     if (labelsets)
 	pmFreeLabelSets(labelsets, nsets);
@@ -1015,7 +1048,12 @@ pmwebapi_new_instance(indom_t *indom, int inst, sds name)
     instance->inst = inst;
     instance->name.sds = name;
     pmwebapi_string_hash(instance->name.id, name, sdslen(name));
-    pmwebapi_instance_hash(indom, instance);
+    /*
+     * Don't call pmwebapi_instance_hash here - defer until labels are
+     * fetched via pmwebapi_add_instances_labels. This ensures the hash
+     * is calculated only once with complete label information, avoiding
+     * duplicate Redis entries with different hashes.
+     */
     dictAdd(indom->insts, &inst, (void *)instance);
     return instance;
 }

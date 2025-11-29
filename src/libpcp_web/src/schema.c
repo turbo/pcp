@@ -347,15 +347,26 @@ void
 keys_series_instance(keySlots *slots, metric_t *metric, instance_t *instance, void *arg)
 {
     seriesLoadBaton		*baton = (seriesLoadBaton *)arg;
-    char			mhashbuf[42], hashbuf[42];
+    char			mhashbuf[42], hashbuf[42], insthashbuf[42];
     sds				cmd, key, val;
     int				i;
+    static unsigned char	zero_hash[20] = {0};
 
     seriesBatonCheckMagic(baton, MAGIC_LOAD, "keys_series_instance");
     seriesBatonReferences(baton, 1 + metric->numnames, "keys_series_instance");
 
     assert(instance->name.sds);
     pmwebapi_hash_str(instance->name.id, hashbuf, sizeof(hashbuf));
+    pmwebapi_hash_str(instance->name.hash, insthashbuf, sizeof(insthashbuf));
+
+    if (pmDebugOptions.series) {
+	fprintf(stderr, "keys_series_instance: inst=%s name.id=%s name.hash=%s cached=%d labels=%s\n",
+		instance->name.sds, hashbuf, insthashbuf, instance->cached,
+		instance->labels ? instance->labels : "(null)");
+	if (memcmp(instance->name.hash, zero_hash, 20) == 0)
+	    fprintf(stderr, "keys_series_instance: WARNING: instance %s has ZERO hash!\n",
+		    instance->name.sds);
+    }
 
     if (pmDebugOptions.series) {
 	pmwebapi_hash_str(metric->names[0].id, mhashbuf, sizeof(mhashbuf));
@@ -376,6 +387,11 @@ keys_series_instance(keySlots *slots, metric_t *metric, instance_t *instance, vo
 
     for (i = 0; i < metric->numnames; i++) {
 	pmwebapi_hash_str(metric->names[i].hash, hashbuf, sizeof(hashbuf));
+	if (pmDebugOptions.series) {
+	    pmwebapi_hash_str(instance->name.hash, insthashbuf, sizeof(insthashbuf));
+	    fprintf(stderr, "keys_series_instance: SADD pcp:instances:series:%s <- inst_hash=%s (inst=%s)\n",
+		    hashbuf, insthashbuf, instance->name.sds);
+	}
 	key = sdscatfmt(sdsempty(), "pcp:instances:series:%s", hashbuf);
 	cmd = resp_command(3);
 	cmd = resp_param_str(cmd, SADD, SADD_LEN);
