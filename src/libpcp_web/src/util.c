@@ -516,12 +516,18 @@ pmwebapi_instance_hash(indom_t *ip, instance_t *instance)
     char		buf[PM_MAXLABELJSONLEN];
     int			len;
 
-    if (instance->labels == NULL) {
-	len = instance_labelsets(ip, instance, buf, sizeof(buf), labels, NULL);
-	if (len <= 0)
-	    len = pmsprintf(buf, sizeof(buf), "null");
-	instance->labels = sdsnewlen(buf, len);
-    }
+    /*
+     * Always rebuild labels to include PMDA-provided instance labels.
+     * The instance->labelset may be populated after the first call,
+     * so we must regenerate instance->labels each time to pick up
+     * any newly available labels from the PMDA's pmdaLabel callback.
+     */
+    if (instance->labels != NULL)
+	sdsfree(instance->labels);
+    len = instance_labelsets(ip, instance, buf, sizeof(buf), labels, NULL);
+    if (len <= 0)
+	len = pmsprintf(buf, sizeof(buf), "null");
+    instance->labels = sdsnewlen(buf, len);
 
     identifier = sdscatfmt(sdsempty(),
 		"{\"series\":\"instance\",\"name\":\"%S\",\"labels\":%S}",
