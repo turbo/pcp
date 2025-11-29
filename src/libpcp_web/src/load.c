@@ -146,8 +146,10 @@ get_metric_metadata(seriesLoadBaton *baton, metric_t *metric)
 	    pmwebapi_add_domain_labels(context, metric->cluster->domain);
 	pmwebapi_add_cluster_labels(context, metric->cluster);
     }
-    if (metric->indom)
+    if (metric->indom) {
+	pmwebapi_add_indom_instances(context, metric->indom);
 	pmwebapi_add_instances_labels(context, metric->indom);
+    }
     pmwebapi_add_item_labels(context, metric);
     if ((baton->flags & PM_SERIES_FLAG_TEXT) && baton->slots->search)
 	pmwebapi_metric_help(context, metric);
@@ -1450,6 +1452,12 @@ pmSeriesDiscoverLabels(pmDiscoverEvent *event,
 		pmFreeLabelSets(instance->labelset, 1);
 	    instance->labelset = labels;
 	    pmwebapi_instance_hash(indom, instance);
+	    /*
+	     * Index PMDA-provided instance labels to Redis. This is called
+	     * when instance labels arrive (which may be after the instance
+	     * was initially indexed without labels).
+	     */
+	    series_discover_instance_labels(indom, instance, baton);
 	    indom->updated = 1;
 	}
 	break;

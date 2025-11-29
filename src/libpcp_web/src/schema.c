@@ -472,7 +472,10 @@ annotate_metric(const pmLabel *label, const char *json, void *arg)
     list->flags = label->flags;
 
     if (pmDebugOptions.series) {
-	fprintf(stderr, "Annotate metric %s", metric->names[0].sds);
+        if (metric)
+            fprintf(stderr, "Annotate metric %s", metric->names[0].sds);
+        else
+            fprintf(stderr, "Annotate instance");
 	if (instance)
 	    fprintf(stderr, "[%s]", instance->name.sds);
 	fprintf(stderr, " label %s=%s (flags=0x%x)\n",
@@ -558,6 +561,65 @@ keys_series_label_set_callback(
     doneSeriesLoadBaton(arg, "keys_series_label_set_callback");
 }
 
+/*
+ * Index instance label to Redis. This version works without a metric reference
+ * and is used when PMDA instance labels arrive after the instance was initially
+ * indexed. It sets up the core label mappings but skips the metric-names
+ * reverse lookup association.
+ */
+static void
+keys_series_instance_label(keySlots *slots, char *hash,
+		labellist_t *list, void *arg)
+{
+    seriesLoadBaton		*baton = (seriesLoadBaton *)arg;
+    char			namehash[42], valhash[42];
+    sds				cmd, key, val;
+
+    seriesBatonReferences(baton, 3, "keys_series_instance_label");
+
+    if (list->flags != PM_LABEL_CONTEXT) {
+	seriesBatonReference(baton, "keys_series_instance_label");
+
+	val = sdscatfmt(sdsempty(), "%I", list->flags);
+	key = sdscatfmt(sdsempty(), "pcp:labelflags:series:%s", hash);
+	cmd = resp_command(4);
+	cmd = resp_param_str(cmd, HMSET, HMSET_LEN);
+	cmd = resp_param_sds(cmd, key);
+	cmd = resp_param_sha(cmd, list->nameid);
+	cmd = resp_param_sds(cmd, val);
+	sdsfree(val);
+	sdsfree(key);
+	keySlotsRequest(slots, cmd,
+				keys_series_labelflags_callback, arg);
+	sdsfree(cmd);
+    }
+
+    key = sdscatfmt(sdsempty(), "pcp:labelvalue:series:%s", hash);
+    cmd = resp_command(4);
+    cmd = resp_param_str(cmd, HMSET, HMSET_LEN);
+    cmd = resp_param_sds(cmd, key);
+    cmd = resp_param_sha(cmd, list->nameid);
+    cmd = resp_param_sha(cmd, list->valueid);
+    sdsfree(key);
+    keySlotsRequest(slots, cmd,
+			keys_series_labelvalue_callback, arg);
+    sdsfree(cmd);
+
+    pmwebapi_hash_str(list->nameid, namehash, sizeof(namehash));
+    pmwebapi_hash_str(list->valueid, valhash, sizeof(valhash));
+
+    key = sdscatfmt(sdsempty(), "pcp:map:label.%s.value", namehash);
+    cmd = resp_command(4);
+    cmd = resp_param_str(cmd, HMSET, HMSET_LEN);
+    cmd = resp_param_sds(cmd, key);
+    cmd = resp_param_sha(cmd, list->valueid);
+    cmd = resp_param_sds(cmd, list->value);
+    sdsfree(key);
+    keySlotsRequest(slots, cmd,
+			keys_series_maplabelvalue_callback, arg);
+    sdsfree(cmd);
+}
+
 static void
 keys_series_label(keySlots *slots, metric_t *metric, char *hash,
 		labellist_t *list, void *arg)
@@ -629,14 +691,28 @@ keys_series_labelset(keySlots *slots, metric_t *metric, instance_t *instance, vo
 {
     labellist_t			*list;
     char			hashbuf[42];
-    int				i;
+    int				i, count;
 
     if (instance != NULL) {
 	pmwebapi_hash_str(instance->name.hash, hashbuf, sizeof(hashbuf));
 	list = instance->labellist;
+	if (list == NULL) {
+	    if (pmDebugOptions.series)
+		fprintf(stderr, "keys_series_labelset: instance %s has NULL labellist\n",
+			instance->name.sds);
+	    return;
+	}
+	count = 0;
 	do {
+	    if (pmDebugOptions.series)
+		fprintf(stderr, "keys_series_labelset: pushing label %s=%s for instance %s\n",
+			list->name, list->value, instance->name.sds);
 	    keys_series_label(slots, metric, hashbuf, list, arg);
+	    count++;
 	} while ((list = list->next) != NULL);
+	if (pmDebugOptions.series)
+	    fprintf(stderr, "keys_series_labelset: pushed %d labels for instance %s\n",
+		    count, instance->name.sds);
     } else {
 	for (i = 0; i < metric->numnames; i++) {
 	    pmwebapi_hash_str(metric->names[i].hash, hashbuf, sizeof(hashbuf));
@@ -681,9 +757,50 @@ series_instance_label_mapping(metric_t *metric, instance_t *instance,
     char			buf[PM_MAXLABELJSONLEN];
     int				sts;
 
+    if (pmDebugOptions.series)
+	fprintf(stderr, "series_instance_label_mapping: instance=%s labelset=%p\n",
+		instance->name.sds, (void *)instance->labelset);
+
     if ((sts = instance_labelsets(metric->indom, instance, buf, sizeof(buf),
 				  annotate_metric, &closure)) < 0)
 	series_label_mapping_fail(&instance->name, sts, baton);
+}
+
+/*
+ * Index instance labels to Redis when discovered via pmSeriesDiscoverLabels.
+ * This is called when PMDA instance labels arrive, which may be after the
+ * instance was initially indexed. Unlike series_instance_label_mapping,
+ * this function does not require a metric reference.
+ */
+void
+series_discover_instance_labels(indom_t *indom, instance_t *instance,
+                                seriesLoadBaton *baton)
+{
+    seriesAnnotateClosure       closure = { baton, NULL, instance };
+    labellist_t                 *list;
+    char                        buf[PM_MAXLABELJSONLEN];
+    char                        hashbuf[42];
+    int                         sts;
+
+    if ((sts = instance_labelsets(indom, instance, buf, sizeof(buf),
+                                  annotate_metric, &closure)) < 0) {
+        series_label_mapping_fail(&instance->name, sts, baton);
+        return;
+    }
+
+    /*
+     * Push the newly added instance labels to Redis. The annotate_metric
+     * callback has already added labels to instance->labellist and mapped
+     * the label name/value strings via keyGetMap. Now we need to index
+     * these labels so they appear in pmseries label queries.
+     */
+    if (instance->labellist != NULL) {
+        pmwebapi_hash_str(instance->name.hash, hashbuf, sizeof(hashbuf));
+        list = instance->labellist;
+        do {
+            keys_series_instance_label(baton->slots, hashbuf, list, baton);
+        } while ((list = list->next) != NULL);
+    }
 }
 
 static void

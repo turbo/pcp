@@ -115,6 +115,7 @@ extern void keysGlobalsClose(void);
 extern void keys_series_source(keySlots *, void *);
 extern void keys_series_mark(keySlots *, sds, int, void *);
 extern void keys_series_metric(keySlots *, metric_t *, sds, int, int, void *);
+extern void series_discover_instance_labels(indom_t *, instance_t *, struct seriesLoadBaton *);
 
 /*
  * Asynchronous schema load baton structures
