@@ -517,15 +517,6 @@ pmwebapi_instance_hash(indom_t *ip, instance_t *instance)
     char		oldhashbuf[42];
     int			len;
 
-    /* Debug: capture old hash before recalculating */
-    if (pmDebugOptions.series) {
-	pmwebapi_hash_str(instance->name.hash, oldhashbuf, sizeof(oldhashbuf));
-	fprintf(stderr, "pmwebapi_instance_hash: ENTER inst=%s old_hash=%s labelset=%p labels=%s\n",
-		instance->name.sds, oldhashbuf,
-		(void *)instance->labelset,
-		instance->labelset ? instance->labelset->json : "(none)");
-    }
-
     /*
      * Always rebuild labels to include PMDA-provided instance labels.
      * The instance->labelset may be populated after the first call,
@@ -546,13 +537,6 @@ pmwebapi_instance_hash(indom_t *ip, instance_t *instance)
     SHA1Init(&shactx);
     SHA1Update(&shactx, (unsigned char *)identifier, sdslen(identifier));
     SHA1Final(instance->name.hash, &shactx);
-
-    if (pmDebugOptions.series) {
-	char newhashbuf[42];
-	pmwebapi_hash_str(instance->name.hash, newhashbuf, sizeof(newhashbuf));
-	fprintf(stderr, "pmwebapi_instance_hash: EXIT inst=%s new_hash=%s identifier=%s\n",
-		instance->name.sds, newhashbuf, identifier);
-    }
     sdsfree(identifier);
 
     instance->cached = 0;
@@ -871,14 +855,9 @@ pmwebapi_add_indom(context_t *context, domain_t *domain, pmInDom indom)
     if (indom == PM_INDOM_NULL)
 	return NULL;
     if ((entry = dictFind(context->indoms, &indom)) != NULL) {
-	if (pmDebugOptions.series)
-	    fprintf(stderr, "pmwebapi_add_indom: found existing indom %s context=%p indom_ptr=%p\n",
-		    pmInDomStr(indom), (void *)context, dictGetVal(entry));
         return (indom_t *)dictGetVal(entry);
     }
-    if (pmDebugOptions.series)
-	fprintf(stderr, "pmwebapi_add_indom: creating NEW indom %s context=%p\n",
-		pmInDomStr(indom), (void *)context);
+
     return pmwebapi_new_indom(context, domain, indom);
 }
 
@@ -927,10 +906,6 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
     int			i, inst, sts = 0, nsets = 0;
     int			need_hash_pass = 0;
 
-    if (pmDebugOptions.series)
-	fprintf(stderr, "pmwebapi_add_instances_labels(%s) updated=%d\n",
-		pmInDomStr_r(indom->indom, buffer, sizeof(buffer)), indom->updated);
-
     if (indom->labelset == NULL) {
 	sts = pmGetInDomLabels(indom->indom, &indom->labelset);
 	if (sts == PM_ERR_IPC)
@@ -947,9 +922,6 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 
     if (indom->updated == 0) {
 	sts = nsets = pmGetInstancesLabels(indom->indom, &labelsets);
-	if (pmDebugOptions.series)
-	    fprintf(stderr, "pmGetInstancesLabels(%s) returned %d sets\n",
-		    pmInDomStr_r(indom->indom, buffer, sizeof(buffer)), nsets);
 	if (sts == PM_ERR_IPC)
 	    context->setup = 0;
 
@@ -960,13 +932,8 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 		continue;
 	    inst = labelsets[i].inst;
 	    if ((instance = dictFetchValue(indom->insts, &inst)) == NULL) {
-		if (pmDebugOptions.series)
-		    fprintf(stderr, "  inst %d not found in indom->insts (indom=%p)\n", inst, (void *)indom);
 		continue;
 	    }
-	    if (pmDebugOptions.series)
-		fprintf(stderr, "  setting labelset for inst %d (%s) instance=%p\n", 
-			inst, instance->name.sds, (void *)instance);
 	    if ((labels = pmwebapi_labelsetdup(labels)) == NULL) {
 		if (pmDebugOptions.series)
 		    fprintf(stderr, "failed to dup %s instance labels: %s\n",
@@ -999,11 +966,6 @@ pmwebapi_add_instances_labels(struct context *context, struct indom *indom)
 	/* Only calculate hash if not yet set (labels is NULL means not hashed) */
 	if (instance->labels == NULL || need_hash_pass) {
 	    pmwebapi_instance_hash(indom, instance);
-	    if (pmDebugOptions.series) {
-		pmwebapi_hash_str(instance->name.hash, buffer, sizeof(buffer));
-		fprintf(stderr, "pmwebapi instance %s SHA1=%s\n",
-			instance->name.sds, buffer);
-	    }
 	}
     }
     dictReleaseIterator(iterator);
@@ -1105,10 +1067,6 @@ pmwebapi_add_indom_instances(struct context *context, struct indom *indom)
     dictEntry		*entry;
     char		errmsg[PM_MAXERRMSGLEN], buffer[64], **namelist = NULL;
     int			*instlist = NULL, i, sts;
-
-    if (pmDebugOptions.series)
-	fprintf(stderr, "pmwebapi_add_indom_instances(%s) indom=%p\n",
-		pmInDomStr_r(indom->indom, buffer, sizeof(buffer)), (void *)indom);
 
     /* refreshing instance domain entries so mark all out-of-date first */
     iterator = dictGetIterator(indom->insts);

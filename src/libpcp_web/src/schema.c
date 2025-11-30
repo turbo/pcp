@@ -359,22 +359,6 @@ keys_series_instance(keySlots *slots, metric_t *metric, instance_t *instance, vo
     pmwebapi_hash_str(instance->name.id, hashbuf, sizeof(hashbuf));
     pmwebapi_hash_str(instance->name.hash, insthashbuf, sizeof(insthashbuf));
 
-    if (pmDebugOptions.series) {
-	fprintf(stderr, "keys_series_instance: inst=%s name.id=%s name.hash=%s cached=%d labels=%s\n",
-		instance->name.sds, hashbuf, insthashbuf, instance->cached,
-		instance->labels ? instance->labels : "(null)");
-	if (memcmp(instance->name.hash, zero_hash, 20) == 0)
-	    fprintf(stderr, "keys_series_instance: WARNING: instance %s has ZERO hash!\n",
-		    instance->name.sds);
-    }
-
-    if (pmDebugOptions.series) {
-	pmwebapi_hash_str(metric->names[0].id, mhashbuf, sizeof(mhashbuf));
-	fprintf(stderr, "%s: loading inst name %s [%s] for metric %s [%s]\n",
-		"keys_series_instance", instance->name.sds, hashbuf,
-			metric->names[0].sds, mhashbuf);
-    }
-
     key = sdscatfmt(sdsempty(), "pcp:series:inst.name:%s", hashbuf);
     cmd = resp_command(2 + metric->numnames);
     cmd = resp_param_str(cmd, SADD, SADD_LEN);
@@ -387,11 +371,6 @@ keys_series_instance(keySlots *slots, metric_t *metric, instance_t *instance, vo
 
     for (i = 0; i < metric->numnames; i++) {
 	pmwebapi_hash_str(metric->names[i].hash, hashbuf, sizeof(hashbuf));
-	if (pmDebugOptions.series) {
-	    pmwebapi_hash_str(instance->name.hash, insthashbuf, sizeof(insthashbuf));
-	    fprintf(stderr, "keys_series_instance: SADD pcp:instances:series:%s <- inst_hash=%s (inst=%s)\n",
-		    hashbuf, insthashbuf, instance->name.sds);
-	}
 	key = sdscatfmt(sdsempty(), "pcp:instances:series:%s", hashbuf);
 	cmd = resp_command(3);
 	cmd = resp_param_str(cmd, SADD, SADD_LEN);
@@ -713,22 +692,13 @@ keys_series_labelset(keySlots *slots, metric_t *metric, instance_t *instance, vo
 	pmwebapi_hash_str(instance->name.hash, hashbuf, sizeof(hashbuf));
 	list = instance->labellist;
 	if (list == NULL) {
-	    if (pmDebugOptions.series)
-		fprintf(stderr, "keys_series_labelset: instance %s has NULL labellist\n",
-			instance->name.sds);
 	    return;
 	}
 	count = 0;
 	do {
-	    if (pmDebugOptions.series)
-		fprintf(stderr, "keys_series_labelset: pushing label %s=%s for instance %s\n",
-			list->name, list->value, instance->name.sds);
 	    keys_series_label(slots, metric, hashbuf, list, arg);
 	    count++;
 	} while ((list = list->next) != NULL);
-	if (pmDebugOptions.series)
-	    fprintf(stderr, "keys_series_labelset: pushed %d labels for instance %s\n",
-		    count, instance->name.sds);
     } else {
 	for (i = 0; i < metric->numnames; i++) {
 	    pmwebapi_hash_str(metric->names[i].hash, hashbuf, sizeof(hashbuf));
@@ -772,10 +742,6 @@ series_instance_label_mapping(metric_t *metric, instance_t *instance,
     seriesAnnotateClosure	closure = { baton, metric, instance };
     char			buf[PM_MAXLABELJSONLEN];
     int				sts;
-
-    if (pmDebugOptions.series)
-	fprintf(stderr, "series_instance_label_mapping: instance=%s labelset=%p\n",
-		instance->name.sds, (void *)instance->labelset);
 
     if ((sts = instance_labelsets(metric->indom, instance, buf, sizeof(buf),
 				  annotate_metric, &closure)) < 0)
